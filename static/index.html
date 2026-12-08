@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Google Flow Credits Tracker</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --panel: #131722;
+      --panel-2: #191f2e;
+      --border: #252d40;
+      --text: #e6ebf5;
+      --muted: #8b95ab;
+      --accent: #5b8cff;
+      --accent-hover: #4778f5;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 60px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+    h1 { font-size: 22px; margin: 0; font-weight: 650; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover:not(:disabled) { background: #21293d; border-color: #34405c; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.danger {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .card .v { font-size: 28px; font-weight: 700; margin-top: 6px; }
+    .banner {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      color: #fde68a;
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-size: 13px;
+      margin-bottom: 18px;
+      display: none;
+    }
+    .scan-bar {
+      background: var(--panel);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .table-wrap {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; background: var(--panel-2); }
+    tr:last-child td { border-bottom: none; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .b-ok { background: rgba(34,197,94,0.15); color: #86efac; }
+    .b-needs_login, .b-locked { background: rgba(245,158,11,0.16); color: #fcd34d; }
+    .b-error { background: rgba(239,68,68,0.16); color: #fca5a5; }
+    .b-pending { background: rgba(139,149,171,0.16); color: #cbd5e1; }
+    .mode-pill {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .err-msg { color: var(--muted); font-size: 11px; margin-top: 3px; max-width: 260px; }
+    .row-actions { display: flex; gap: 6px; }
+    .row-actions button { padding: 5px 10px; font-size: 12px; }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px; width: 100%; max-width: 420px;
+    }
+    .modal h2 { margin: 0 0 14px; font-size: 17px; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .field input[type="text"], .field input[type="number"] {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    }
+    .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Google Flow Credits Tracker</h1>
+        <div class="sub">Sequential, low-RAM multi-profile scanner — closes each browser immediately after checking.</div>
+      </div>
+      <div class="actions">
+        <button onclick="openAddModal()">+ Dedicated Account</button>
+        <button onclick="discoverProfiles()">Discover Chrome Profiles</button>
+        <button onclick="openSettingsModal()">Settings</button>
+        <button id="scanBtn" class="primary" onclick="startScan()">Scan Enabled</button>
+      </div>
+    </header>
+
+    <div class="banner" style="display:block; background: rgba(91, 140, 255, 0.1); border-color: rgba(91, 140, 255, 0.3); color: #bfdbfe;">
+      <strong>One-time setup per account:</strong> Click <strong>Sign In</strong> on an account to log into Google Flow in an isolated tracker profile (works even while Chrome is open). Once signed in, <strong>Scan Enabled</strong> checks them sequentially in the background and closes each browser immediately.
+    </div>
+
+    <div id="scanBar" class="scan-bar">
+      <div>
+        <strong id="scanText">Scanning...</strong>
+        <span id="scanSub" class="sub" style="margin-left:8px;"></span>
+      </div>
+      <button class="danger" onclick="cancelScan()">Cancel Scan</button>
+    </div>
+
+    <div class="grid">
+      <div class="card"><div class="k">Total Credits (OK)</div><div class="v" id="sumCredits">0</div><div class="sub">Shared family pools counted once</div></div>
+      <div class="card"><div class="k">Daily Credits Left</div><div class="v" id="sumDaily">0 / 0</div></div>
+      <div class="card"><div class="k">Enabled Accounts</div><div class="v" id="sumEnabled">0</div></div>
+      <div class="card"><div class="k">Healthy (OK)</div><div class="v" id="sumOk">0</div></div>
+      <div class="card"><div class="k">Needs Login</div><div class="v" id="sumLogin">0</div></div>
+    </div>
+
+    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div id="familyFilterBar" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;"></div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <label for="sortSelect" class="sub">Sort by:</label>
+        <select id="sortSelect" onchange="setSortBy(this.value)" style="background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px;">
+          <option value="reset_asc">Daily Reset Time</option>
+          <option value="family">Family</option>
+          <option value="credits_desc">Credits (High → Low)</option>
+          <option value="credits_asc">Credits (Low → High)</option>
+          <option value="name_asc">Account (A → Z)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Use</th>
+            <th>Account</th>
+            <th>Family</th>
+            <th>Plan</th>
+            <th>Credits</th>
+            <th>Daily (50)</th>
+            <th>Resets</th>
+            <th>Status</th>
+            <th>Last Checked</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="accountsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Add Dedicated Account Modal -->
+  <div id="addModal" class="modal-bg">
+    <div class="modal">
+      <h2>Add Dedicated Tracker Account</h2>
+      <div class="field">
+        <label>Label (e.g. "Personal" or "Account 6")</label>
+        <input id="newLabel" type="text" placeholder="Account label" />
+      </div>
+      <div class="field">
+        <label>Email (optional, for display)</label>
+        <input id="newEmail" type="text" placeholder="name@gmail.com" />
+      </div>
+      <div class="modal-foot">
+        <button onclick="closeModal('addModal')">Cancel</button>
+        <button class="primary" onclick="createDedicated()">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-bg">
+    <div class="modal">
+      <h2>Scanner Settings</h2>
+      <div class="field">
+        <label>Flow URL</label>
+        <input id="setUrl" type="text" />
+      </div>
+      <div class="field">
+        <label>Cooldown between profiles (seconds, prevents lag)</label>
+        <input id="setCooldown" type="number" min="0" max="30" />
+      </div>
+      <div class="field">
+        <label>Per-profile timeout (ms)</label>
+        <input id="setTimeout" type="number" min="10000" max="60000" step="1000" />
+      </div>
+      <div class="field">
+        <label><input id="setHeadless" type="checkbox" /> Run headless (recommended, lowest lag)</label>
+      </div>
+      <div class="modal-foot">
+        <button onclick="closeModal('settingsModal')">Cancel</button>
+        <button class="primary" onclick="saveSettings()">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentSettings = {};
+    let pollTimer = null;
+    let selectedFamily = 'ALL';
+    let sortBy = 'reset_asc';
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || 'Request failed');
+      }
+      return res.json();
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return isNaN(d) ? iso : d.toLocaleString();
+    }
+
+    async function load() {
+      const data = await api('/api/accounts');
+      currentSettings = data.settings;
+
+      document.getElementById('sumCredits').textContent = (data.summary.total_credits || 0).toLocaleString();
+      document.getElementById('sumDaily').textContent = `${data.summary.total_daily_left || 0} / ${data.summary.total_daily_cap || 0}`;
+      document.getElementById('sumEnabled').textContent = `${data.summary.enabled_accounts} / ${data.summary.total_accounts}`;
+      document.getElementById('sumOk').textContent = data.summary.ok_count;
+      document.getElementById('sumLogin').textContent = data.summary.needs_login_count;
+
+      const scan = data.scan;
+      const scanBar = document.getElementById('scanBar');
+      const scanBtn = document.getElementById('scanBtn');
+      if (scan.running) {
+        scanBar.style.display = 'flex';
+        scanBtn.disabled = true;
+        document.getElementById('scanText').textContent = `Scanning ${scan.current} of ${scan.total}...`;
+        document.getElementById('scanSub').textContent = scan.current_label || '';
+        if (!pollTimer) pollTimer = setInterval(load, 1500);
+      } else {
+        scanBar.style.display = 'none';
+        scanBtn.disabled = false;
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      }
+
+      function parseResetMinutes(str) {
+        if (!str) return 99999;
+        const m = String(str).match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+        if (!m) return 99998;
+        let h = parseInt(m[1], 10) % 12;
+        const min = parseInt(m[2], 10);
+        if (m[3].toUpperCase() === 'PM') h += 12;
+        return h * 60 + min;
+      }
+
+      const families = Array.from(new Set(data.accounts.map(a => (a.family_group || '').trim()).filter(Boolean))).sort();
+      const hasUnassigned = data.accounts.some(a => !(a.family_group || '').trim());
+      if (selectedFamily !== 'ALL' && selectedFamily !== 'UNASSIGNED' && !families.includes(selectedFamily)) {
+        selectedFamily = 'ALL';
+      }
+      const filterBar = document.getElementById('familyFilterBar');
+      const pills = [
+        { key: 'ALL', label: `All (${data.accounts.length})` },
+        ...families.map(f => ({
+          key: f,
+          label: `${f} (${data.accounts.filter(a => (a.family_group || '').trim() === f).length})`,
+        })),
+        ...(hasUnassigned ? [{
+          key: 'UNASSIGNED',
+          label: `Unassigned (${data.accounts.filter(a => !(a.family_group || '').trim()).length})`,
+        }] : []),
+      ];
+      filterBar.innerHTML = pills.map(p =>
+        `<button class="${selectedFamily === p.key ? 'primary' : ''}" onclick="setFamilyFilter('${esc(p.key)}')">${esc(p.label)}</button>`
+      ).join('');
+
+      const filteredAccounts = data.accounts.filter(a => {
+        const fam = (a.family_group || '').trim();
+        if (selectedFamily === 'ALL') return true;
+        if (selectedFamily === 'UNASSIGNED') return !fam;
+        return fam === selectedFamily;
+      });
+
+      const sortedAccounts = [...filteredAccounts].sort((a, b) => {
+        if (sortBy === 'family') {
+          const fa = (a.family_group || 'zzz').toLowerCase();
+          const fb = (b.family_group || 'zzz').toLowerCase();
+          if (fa !== fb) return fa.localeCompare(fb);
+          return parseResetMinutes(a.daily_reset_at) - parseResetMinutes(b.daily_reset_at);
+        }
+        if (sortBy === 'credits_desc') {
+          return (b.credits ?? -1) - (a.credits ?? -1);
+        }
+        if (sortBy === 'credits_asc') {
+          return (a.credits ?? 9999999) - (b.credits ?? 9999999);
+        }
+        if (sortBy === 'name_asc') {
+          return (a.label || '').localeCompare(b.label || '');
+        }
+        const ra = parseResetMinutes(a.daily_reset_at);
+        const rb = parseResetMinutes(b.daily_reset_at);
+        if (ra !== rb) return ra - rb;
+        return a.id - b.id;
+      });
+
+      const tbody = document.getElementById('accountsBody');
+      tbody.innerHTML = '';
+      for (const a of sortedAccounts) {
+        const tr = document.createElement('tr');
+        const creditsText = a.credits !== null && a.credits !== undefined ? a.credits.toLocaleString() : '—';
+        let dailyHtml = '—';
+        if (a.status === 'ok' && a.daily_credits_left !== null && a.daily_credits_left !== undefined) {
+          const left = a.daily_credits_left;
+          const used = Math.max(0, 50 - left);
+          if (left >= 50) {
+            dailyHtml = `<span class="badge b-ok">Unused</span> <span class="sub">50 / 50 left</span>`;
+          } else if (left > 0) {
+            dailyHtml = `<span class="badge b-needs_login">Used (${used})</span> <span class="sub">${left} / 50 left</span>`;
+          } else {
+            dailyHtml = `<span class="badge b-error">Depleted</span> <span class="sub">0 / 50 left</span>`;
+          }
+        } else if (a.status === 'ok' && a.credits !== null && a.credits > 50) {
+          dailyHtml = `<span class="sub">—</span>`;
+        }
+        const resetParts = [];
+        const dailyDisplay = a.daily_reset_at
+          ? (() => {
+              const tm = String(a.daily_reset_at).match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+              return esc(tm ? tm[1].toUpperCase() : a.daily_reset_at);
+            })()
+          : '';
+        resetParts.push(
+          `<div><a href="#" style="color:var(--text);text-decoration:none" onclick="editDailyReset(${a.id}, '${esc(a.daily_reset_at || '')}'); return false;">${dailyDisplay ? '<strong>' + dailyDisplay + '</strong>' : '<span class="sub" style="text-decoration:underline">+ Daily reset</span>'}</a></div>`
+        );
+        const subText = a.subscription_reset_at ? esc(a.subscription_reset_at) : '';
+        resetParts.push(
+          `<div class="sub"><a href="#" style="color:var(--muted);text-decoration:underline" onclick="editSubReset(${a.id}, '${esc(a.subscription_reset_at || '')}'); return false;">${subText ? 'Sub: ' + subText : '+ Sub reset'}</a></div>`
+        );
+        const resetHtml = resetParts.join('');
+        const familyText = a.family_group ? esc(a.family_group) : '+ Set family';
+        const familyHtml = `<a href="#" class="mode-pill" style="text-decoration:none" onclick="editFamily(${a.id}, '${esc(a.family_group || '')}'); return false;">${familyText}</a>`;
+        tr.innerHTML = `
+          <td><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="toggleEnabled(${a.id}, this.checked)" /></td>
+          <td>
+            <div style="font-weight:600">${esc(a.label)}</div>
+            ${a.email ? `<div class="sub">${esc(a.email)}</div>` : ''}
+          </td>
+          <td>${familyHtml}</td>
+          <td>${esc(a.plan || '—')}</td>
+          <td style="font-weight:700;font-size:15px">${creditsText}</td>
+          <td>${dailyHtml}</td>
+          <td class="sub">${resetHtml}</td>
+          <td>
+            <span class="badge b-${a.status}">${esc(a.status.replace('_', ' '))}</span>
+            ${a.error_message ? `<div class="err-msg">${esc(a.error_message)}</div>` : ''}
+          </td>
+          <td class="sub">${fmtTime(a.last_checked_at)}</td>
+          <td>
+            <div class="row-actions">
+              <button onclick="scanOne(${a.id})" ${scan.running ? 'disabled' : ''}>Check</button>
+              ${a.profile_mode === 'dedicated' ? `<button onclick="loginOne(${a.id})">Sign In</button>` : ''}
+              <button class="danger" onclick="delAcc(${a.id})">Delete</button>
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function setFamilyFilter(fam) {
+      selectedFamily = fam;
+      load();
+    }
+
+    function setSortBy(val) {
+      sortBy = val;
+      load();
+    }
+
+    async function toggleEnabled(id, enabled) {
+      await api(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
+      load();
+    }
+
+    async function editFamily(id, current) {
+      const val = prompt('Enter Google Family group name / manager (leave blank to clear):', current);
+      if (val === null) return;
+      await api(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify({ family_group: val.trim() }) });
+      load();
+    }
+
+    async function editDailyReset(id, current) {
+      const val = prompt('Enter daily reset time (e.g. 7:50 AM):', current);
+      if (val === null) return;
+      await api(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify({ daily_reset_at: val.trim() }) });
+      load();
+    }
+
+    async function editSubReset(id, current) {
+      const val = prompt('Enter subscription reset date/details (e.g. Dec 15, 2026):', current);
+      if (val === null) return;
+      await api(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify({ subscription_reset_at: val.trim() }) });
+      load();
+    }
+
+    async function startScan() {
+      try {
+        await api('/api/scan', { method: 'POST', body: JSON.stringify({}) });
+        load();
+      } catch (e) { alert(e.message); }
+    }
+
+    async function scanOne(id) {
+      try {
+        await api('/api/scan', { method: 'POST', body: JSON.stringify({ account_id: id }) });
+        load();
+      } catch (e) { alert(e.message); }
+    }
+
+    async function cancelScan() {
+      await api('/api/scan/cancel', { method: 'POST' });
+    }
+
+    async function discoverProfiles() {
+      const res = await api('/api/accounts/discover', { method: 'POST' });
+      alert(`Discovered ${res.discovered} Chrome profiles.`);
+      load();
+    }
+
+    async function loginOne(id) {
+      try {
+        await api(`/api/accounts/${id}/login`, { method: 'POST' });
+        setTimeout(load, 3000);
+      } catch (e) { alert(e.message); }
+    }
+
+    async function delAcc(id) {
+      if (!confirm('Remove this account from the tracker?')) return;
+      await api(`/api/accounts/${id}`, { method: 'DELETE' });
+      load();
+    }
+
+    function openAddModal() { document.getElementById('addModal').style.display = 'flex'; }
+    function openSettingsModal() {
+      document.getElementById('setUrl').value = currentSettings.flow_url || '';
+      document.getElementById('setCooldown').value = currentSettings.cooldown_seconds || 2;
+      document.getElementById('setTimeout').value = currentSettings.timeout_ms || 25000;
+      document.getElementById('setHeadless').checked = (currentSettings.headless || 'true') === 'true';
+      document.getElementById('settingsModal').style.display = 'flex';
+    }
+    function closeModal(id) { document.getElementById(id).style.display = 'none'; }
+
+    async function createDedicated() {
+      const label = document.getElementById('newLabel').value.trim();
+      const email = document.getElementById('newEmail').value.trim();
+      if (!label) return alert('Label is required.');
+      await api('/api/accounts', { method: 'POST', body: JSON.stringify({ label, email }) });
+      document.getElementById('newLabel').value = '';
+      document.getElementById('newEmail').value = '';
+      closeModal('addModal');
+      load();
+    }
+
+    async function saveSettings() {
+      await api('/api/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          flow_url: document.getElementById('setUrl').value.trim(),
+          cooldown_seconds: Number(document.getElementById('setCooldown').value),
+          timeout_ms: Number(document.getElementById('setTimeout').value),
+          headless: document.getElementById('setHeadless').checked,
+        }),
+      });
+      closeModal('settingsModal');
+      load();
+    }
+
+    load();
+  </script>
+</body>
+</html>
