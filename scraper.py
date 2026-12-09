@@ -191,7 +191,8 @@ def _parse_credits_and_plan(text: str) -> tuple[int | None, int | None, str]:
 
     credits: int | None = None
     patterns = [
-        r"(\d[\d,]*)\s*(?:Google\s*Flow\s*|AI\s*)?credits?\s*(?:left|remaining|available)?",
+        r"(\d[\d,]*)\s*Google\s*Flow\s*credits?\b",
+        r"(\d[\d,]*)\s*(?:AI\s*)?credits?\s*(?:left|remaining|available)?",
         r"(?:Google\s*Flow\s*|AI\s*)?credits?\s*(?:left|remaining|available)?\s*[:\-]?\s*(\d[\d,]*)",
     ]
     for pat in patterns:
@@ -310,11 +311,9 @@ def check_account_credits(
                     "error_message": "Google account is not signed in for this profile.",
                 }
 
+            _open_account_panel(page)
+            body_text = page.inner_text("body")
             credits, daily_left, plan = _parse_credits_and_plan(body_text)
-            if credits is None:
-                _open_account_panel(page)
-                body_text = page.inner_text("body")
-                credits, daily_left, plan = _parse_credits_and_plan(body_text)
 
             daily_reset_at, subscription_reset_at = _parse_reset_times(body_text)
 
