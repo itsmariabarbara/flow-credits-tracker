@@ -19,13 +19,13 @@ A lightweight local dashboard for tracking **Google Flow** credits, **50 daily c
 2. Double-click **`start.bat`**.
    - On the very first run, it will automatically create a local Python environment (`.venv`) and install the required packages (`fastapi`, `uvicorn`, `playwright`).
    - Once started, keep the terminal window open while using the tracker.
-3. Your browser will open **`http://127.0.0.1:8765`** automatically.
+3. Your browser will open **`http://127.0.0.1:8766`** automatically.
 
 *(Manual setup alternative if you prefer PowerShell/CMD:)*
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
-.\.venv\Scripts\uvicorn.exe app:app --host 127.0.0.1 --port 8765
+.\.venv\Scripts\uvicorn.exe app:app --host 127.0.0.1 --port 8766
 ```
 
 ---

@@ -9,8 +9,8 @@ if not exist ".venv\Scripts\uvicorn.exe" (
 
 where msedge >nul 2>nul
 if %errorlevel%==0 (
-    start "" msedge http://127.0.0.1:8765
+    start "" msedge http://127.0.0.1:8766
 ) else (
-    start "" http://127.0.0.1:8765
+    start "" http://127.0.0.1:8766
 )
-.\.venv\Scripts\uvicorn.exe app:app --host 127.0.0.1 --port 8765
+.\.venv\Scripts\uvicorn.exe app:app --host 127.0.0.1 --port 8766

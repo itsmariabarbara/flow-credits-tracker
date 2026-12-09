@@ -222,8 +222,9 @@ def _is_login_required(page: Page, body_text: str) -> bool:
 
 
 def _open_account_panel(page: Page) -> None:
-    """Click the top-right Account details button to reveal credits & plan."""
+    """Click the top-right Account details / user button to reveal credits & plan."""
     selectors = [
+        '.header-user-button',
         'button[aria-label="Account details"]',
         'button[aria-label*="Account details" i]',
         'button[aria-label*="Account" i]',
