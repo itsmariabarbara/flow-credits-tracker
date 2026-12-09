@@ -350,6 +350,13 @@ def check_account_credits(
                 "plan": "",
                 "error_message": "Profile is locked by another Chrome instance.",
             }
+        if "target page, context or browser has been closed" in msg.lower():
+            return {
+                "status": "locked",
+                "credits": None,
+                "plan": "",
+                "error_message": "Close the Sign In Chrome window for this account first, wait 2 seconds, then click Check.",
+            }
         return {
             "status": "error",
             "credits": None,
