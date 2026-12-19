@@ -176,6 +176,28 @@
       <strong>One-time setup per account:</strong> Click <strong>Sign In</strong> on an account to log into Google Flow in an isolated tracker profile (works even while Chrome is open). Once signed in, <strong>Scan Enabled</strong> checks them sequentially in the background and closes each browser immediately.
     </div>
 
+    <div id="workflowCard" class="card" style="margin-bottom:18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px;">
+      <div>
+        <div class="k">Generation Workflow Mode</div>
+        <div style="margin-top:6px; display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+          <button id="wfSingleBtn" onclick="setWorkflowMode('single')">Single Account (Consistency)</button>
+          <button id="wfAutoBtn" onclick="setWorkflowMode('auto_switch')">Auto-Switch (50 Credits · Clips Only)</button>
+        </div>
+        <div id="wfDesc" class="sub" style="margin-top:6px;"></div>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:12px;">
+        <div>
+          <div class="k">Active Flow Account</div>
+          <div id="wfActiveLabel" style="font-weight:650; margin-top:4px;">None selected</div>
+          <div id="wfActiveSub" class="sub"></div>
+        </div>
+        <div class="actions">
+          <button onclick="switchNextAccount()">Switch Next</button>
+          <button onclick="resetSessionUsage()">Reset 50-Credit Counters</button>
+        </div>
+      </div>
+    </div>
+
     <div id="scanBar" class="scan-bar">
       <div>
         <strong id="scanText">Scanning...</strong>
@@ -197,6 +219,7 @@
       <div style="display:flex; align-items:center; gap:8px;">
         <label for="sortSelect" class="sub">Sort by:</label>
         <select id="sortSelect" onchange="setSortBy(this.value)" style="background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px;">
+          <option value="expiring_asc">Nearest Expiring Reset</option>
           <option value="reset_asc">Daily Reset Time</option>
           <option value="family">Family</option>
           <option value="credits_desc">Credits (High → Low)</option>
@@ -276,7 +299,7 @@
     let currentSettings = {};
     let pollTimer = null;
     let selectedFamily = 'ALL';
-    let sortBy = 'reset_asc';
+    let sortBy = 'expiring_asc';
 
     async function api(path, opts = {}) {
       const res = await fetch(path, {
@@ -299,6 +322,24 @@
     async function load() {
       const data = await api('/api/accounts');
       currentSettings = data.settings;
+      const wf = data.workflow || { workflow_mode: 'single', session_credits_limit: 50, active_account_id: null, active_account: null, eligible_count: 0 };
+
+      const wfSingleBtn = document.getElementById('wfSingleBtn');
+      const wfAutoBtn = document.getElementById('wfAutoBtn');
+      wfSingleBtn.className = wf.workflow_mode === 'single' ? 'primary' : '';
+      wfAutoBtn.className = wf.workflow_mode === 'auto_switch' ? 'primary' : '';
+      document.getElementById('wfDesc').textContent = wf.workflow_mode === 'auto_switch'
+        ? `Clips-only mode: flow-mcp picks accounts with nearest expiring reset first and switches after ${wf.session_credits_limit} credits (keeping your exact quality & settings).`
+        : 'Consistency mode: stays on the active account for character/project continuity.';
+
+      if (wf.active_account) {
+        const used = wf.active_account.session_credits_used || 0;
+        document.getElementById('wfActiveLabel').textContent = wf.active_account.label;
+        document.getElementById('wfActiveSub').textContent = `Session: ${used} / ${wf.session_credits_limit} credits used · ${wf.eligible_count} eligible accounts ready`;
+      } else {
+        document.getElementById('wfActiveLabel').textContent = 'None selected';
+        document.getElementById('wfActiveSub').textContent = `${wf.eligible_count} eligible accounts ready`;
+      }
 
       document.getElementById('sumCredits').textContent = (data.summary.total_credits || 0).toLocaleString();
       document.getElementById('sumDaily').textContent = `${data.summary.total_daily_left || 0} / ${data.summary.total_daily_cap || 0}`;
@@ -331,6 +372,16 @@
         return h * 60 + min;
       }
 
+      function minutesUntilNextDailyReset(str) {
+        const mins = parseResetMinutes(str);
+        if (mins >= 99998) return mins;
+        const now = new Date();
+        const nowMins = now.getHours() * 60 + now.getMinutes();
+        let diff = mins - nowMins;
+        if (diff <= 0) diff += 1440;
+        return diff;
+      }
+
       const families = Array.from(new Set(data.accounts.map(a => (a.family_group || '').trim()).filter(Boolean))).sort();
       const hasUnassigned = data.accounts.some(a => !(a.family_group || '').trim());
       if (selectedFamily !== 'ALL' && selectedFamily !== 'UNASSIGNED' && !families.includes(selectedFamily)) {
@@ -360,6 +411,12 @@
       });
 
       const sortedAccounts = [...filteredAccounts].sort((a, b) => {
+        if (sortBy === 'expiring_asc') {
+          const da = minutesUntilNextDailyReset(a.daily_reset_at);
+          const db = minutesUntilNextDailyReset(b.daily_reset_at);
+          if (da !== db) return da - db;
+          return a.id - b.id;
+        }
         if (sortBy === 'family') {
           const fa = (a.family_group || 'zzz').toLowerCase();
           const fb = (b.family_group || 'zzz').toLowerCase();
@@ -400,6 +457,13 @@
         } else if (a.status === 'ok' && a.credits !== null && a.credits > 50) {
           dailyHtml = `<span class="sub">—</span>`;
         }
+        const sessionUsed = a.session_credits_used || 0;
+        if (sessionUsed > 0 || wf.workflow_mode === 'auto_switch') {
+          const limit = wf.session_credits_limit || 50;
+          const pctColor = sessionUsed >= limit ? 'var(--err)' : sessionUsed > 0 ? 'var(--warn)' : 'var(--muted)';
+          dailyHtml += `<div class="sub" style="color:${pctColor};margin-top:2px;">Session: ${sessionUsed} / ${limit}</div>`;
+        }
+        const isActive = wf.active_account_id === a.id;
         const resetParts = [];
         const dailyDisplay = a.daily_reset_at
           ? (() => {
@@ -420,7 +484,7 @@
         tr.innerHTML = `
           <td><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="toggleEnabled(${a.id}, this.checked)" /></td>
           <td>
-            <div style="font-weight:600">${esc(a.label)}</div>
+            <div style="font-weight:600">${esc(a.label)} ${isActive ? '<span class="badge b-ok" style="margin-left:6px;">ACTIVE</span>' : ''}</div>
             ${a.email ? `<div class="sub">${esc(a.email)}</div>` : ''}
           </td>
           <td>${familyHtml}</td>
@@ -435,6 +499,7 @@
           <td class="sub">${fmtTime(a.last_checked_at)}</td>
           <td>
             <div class="row-actions">
+              ${a.profile_mode === 'dedicated' && !isActive ? `<button onclick="setActiveAccount(${a.id})">Set Active</button>` : ''}
               <button onclick="scanOne(${a.id})" ${scan.running ? 'disabled' : ''}>Check</button>
               ${a.profile_mode === 'dedicated' ? `<button onclick="loginOne(${a.id})">Sign In</button>` : ''}
               <button class="danger" onclick="delAcc(${a.id})">Delete</button>
@@ -447,6 +512,28 @@
 
     function esc(s) {
       return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function setWorkflowMode(mode) {
+      await api('/api/workflow', { method: 'PATCH', body: JSON.stringify({ workflow_mode: mode }) });
+      load();
+    }
+
+    async function setActiveAccount(id) {
+      await api('/api/workflow', { method: 'PATCH', body: JSON.stringify({ active_account_id: id }) });
+      load();
+    }
+
+    async function switchNextAccount() {
+      try {
+        await api('/api/workflow/select-next', { method: 'POST', body: JSON.stringify({}) });
+        load();
+      } catch (e) { alert(e.message); }
+    }
+
+    async function resetSessionUsage() {
+      await api('/api/workflow/reset-usage', { method: 'POST', body: JSON.stringify({}) });
+      load();
     }
 
     function setFamilyFilter(fam) {

@@ -50,8 +50,13 @@ python -m venv .venv
 
 ### 4. Filter, Sort & Edit Reset Times
 - **Filter by Family:** Use the family buttons above the table (`All`, individual family names, `Unassigned`).
-- **Sort by:** `Daily Reset Time`, `Family`, `Credits (High → Low)`, `Credits (Low → High)`, or `Account (A → Z)`.
+- **Sort by:** `Nearest Expiring Reset` (default), `Daily Reset Time`, `Family`, `Credits (High → Low)`, `Credits (Low → High)`, or `Account (A → Z)`.
 - **Custom Reset Times:** Click any time (or `+ Daily reset` / `+ Sub reset`) in the **Resets** column to set or lock a custom reset time. Locked daily reset times are preserved across future scans.
+
+### 5. Workflow Modes (Single Account vs. Auto-Switch)
+- **Single Account (Consistency):** Keeps `flow-mcp` on your selected **ACTIVE** account (`Set Active` button) for projects that require character or asset continuity.
+- **Auto-Switch (50 Credits · Clips Only):** Automatically selects the enabled `OK` account with the **nearest expiring reset** and rotates to the next account after **50 credits** are used—without changing your video quality or generation settings.
+- Use **`Switch Next`** to rotate manually or **`Reset 50-Credit Counters`** to clear session counters.
 
 ---
 
@@ -70,6 +75,8 @@ When sharing this app with someone else, **only include**:
 - `scan.bat`
 - `static/index.html`
 - `INSTRUCTIONS.md`
+- `README.md`
+- `docs/`
 - `.gitignore`
 
 **Do NOT share:**

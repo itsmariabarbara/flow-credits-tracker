@@ -84,6 +84,29 @@ class SettingsPatch(BaseModel):
     timeout_ms: int | None = None
 
 
+class WorkflowPatch(BaseModel):
+    workflow_mode: str | None = None
+    active_account_id: int | None = None
+    session_credits_limit: int | None = None
+
+
+class SelectNextRequest(BaseModel):
+    exclude_account_id: int | None = None
+
+
+class RecordSpendRequest(BaseModel):
+    account_id: int
+    credits_spent: int
+
+
+class ResetUsageRequest(BaseModel):
+    account_id: int | None = None
+
+
+class MarkExhaustedRequest(BaseModel):
+    account_id: int
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
@@ -117,7 +140,7 @@ def get_accounts() -> dict[str, Any]:
     ok_count = len(ok_accounts)
     needs_login = sum(1 for a in accounts if a["status"] == "needs_login")
     return {
-        "accounts": accounts,
+        "accounts": [db._enrich_account(a) for a in accounts],
         "summary": {
             "total_credits": total_credits,
             "total_daily_left": total_daily_left,
@@ -129,6 +152,7 @@ def get_accounts() -> dict[str, Any]:
             "chrome_running": is_chrome_running(),
         },
         "settings": db.get_settings(),
+        "workflow": db.get_workflow_state(),
         "scan": dict(_scan_state),
     }
 
@@ -334,3 +358,60 @@ def login_account(account_id: int) -> dict[str, Any]:
 @app.get("/api/history")
 def get_history(limit: int = 50) -> dict[str, Any]:
     return {"history": db.list_history(limit=limit)}
+
+
+@app.get("/api/workflow")
+def get_workflow() -> dict[str, Any]:
+    return db.get_workflow_state()
+
+
+@app.patch("/api/workflow")
+def patch_workflow(payload: WorkflowPatch) -> dict[str, Any]:
+    updates: dict[str, str] = {}
+    if payload.workflow_mode is not None:
+        if payload.workflow_mode not in ("single", "auto_switch"):
+            raise HTTPException(status_code=400, detail="workflow_mode must be 'single' or 'auto_switch'")
+        updates["workflow_mode"] = payload.workflow_mode
+    if payload.active_account_id is not None:
+        acc = db.get_account(payload.active_account_id)
+        if not acc:
+            raise HTTPException(status_code=404, detail="Account not found")
+        updates["active_account_id"] = str(payload.active_account_id)
+    if payload.session_credits_limit is not None:
+        updates["session_credits_limit"] = str(max(1, min(1000, payload.session_credits_limit)))
+    if updates:
+        db.update_settings(updates)
+    return db.get_workflow_state()
+
+
+@app.post("/api/workflow/select-next")
+def select_next(payload: SelectNextRequest | None = None) -> dict[str, Any]:
+    exclude_id = payload.exclude_account_id if payload else None
+    chosen = db.select_next_account(exclude_account_id=exclude_id)
+    if not chosen:
+        raise HTTPException(status_code=409, detail="No eligible enabled account with remaining credits found.")
+    return db.get_workflow_state()
+
+
+@app.post("/api/workflow/record-spend")
+def record_spend(payload: RecordSpendRequest) -> dict[str, Any]:
+    acc = db.get_account(payload.account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return db.record_session_spend(payload.account_id, payload.credits_spent)
+
+
+@app.post("/api/workflow/mark-exhausted")
+def mark_exhausted(payload: MarkExhaustedRequest) -> dict[str, Any]:
+    acc = db.get_account(payload.account_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found")
+    wf = db.get_workflow_state()
+    remaining_to_limit = max(0, wf["session_credits_limit"] - (acc.get("session_credits_used") or 0))
+    return db.record_session_spend(payload.account_id, remaining_to_limit)
+
+
+@app.post("/api/workflow/reset-usage")
+def reset_usage(payload: ResetUsageRequest | None = None) -> dict[str, Any]:
+    db.reset_session_usage(payload.account_id if payload else None)
+    return db.get_workflow_state()

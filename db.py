@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -45,6 +46,7 @@ def init_db() -> None:
                 daily_reset_locked INTEGER NOT NULL DEFAULT 0,
                 subscription_reset_at TEXT DEFAULT '',
                 family_group TEXT DEFAULT '',
+                session_credits_used INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'pending',
                 error_message TEXT DEFAULT '',
                 last_checked_at TEXT DEFAULT '',
@@ -87,11 +89,16 @@ def init_db() -> None:
                     conn.execute("ALTER TABLE accounts ADD COLUMN subscription_reset_at TEXT DEFAULT ''")
                 if "family_group" not in cols:
                     conn.execute("ALTER TABLE accounts ADD COLUMN family_group TEXT DEFAULT ''")
+                if "session_credits_used" not in cols:
+                    conn.execute("ALTER TABLE accounts ADD COLUMN session_credits_used INTEGER NOT NULL DEFAULT 0")
         defaults = {
             "flow_url": "https://labs.google/fx/tools/flow",
             "headless": "true",
             "cooldown_seconds": "2",
             "timeout_ms": "25000",
+            "workflow_mode": "single",
+            "active_account_id": "",
+            "session_credits_limit": "50",
         }
         for k, v in defaults.items():
             conn.execute(
@@ -259,3 +266,205 @@ def list_history(limit: int = 100) -> list[dict[str, Any]]:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def _enrich_account(acc: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not acc:
+        return None
+    out = dict(acc)
+    if out.get("profile_mode") == "dedicated" and out.get("profile_dir"):
+        out["profile_path"] = str(TRACKER_PROFILES_DIR / out["profile_dir"])
+    else:
+        out["profile_path"] = ""
+    return out
+
+
+def _is_eligible(acc: dict[str, Any], limit: int) -> bool:
+    if not acc.get("enabled") or acc.get("status") != "ok":
+        return False
+    if acc.get("profile_mode") != "dedicated":
+        return False
+    if acc.get("credits") is not None and acc["credits"] <= 0:
+        return False
+    if acc.get("daily_credits_left") is not None and acc["daily_credits_left"] <= 0:
+        return False
+    if (acc.get("session_credits_used") or 0) >= limit:
+        return False
+    return True
+
+
+def get_workflow_state() -> dict[str, Any]:
+    settings = get_settings()
+    mode = settings.get("workflow_mode", "single")
+    if mode not in ("single", "auto_switch"):
+        mode = "single"
+    try:
+        limit = max(1, int(settings.get("session_credits_limit", "50")))
+    except ValueError:
+        limit = 50
+    raw_id = settings.get("active_account_id", "").strip()
+    active_id = int(raw_id) if raw_id.isdigit() else None
+    active_acc = _enrich_account(get_account(active_id)) if active_id is not None else None
+    if active_acc is None:
+        active_id = None
+    accounts = list_accounts()
+    eligible = [_enrich_account(a) for a in accounts if _is_eligible(a, limit)]
+    return {
+        "workflow_mode": mode,
+        "session_credits_limit": limit,
+        "active_account_id": active_id,
+        "active_account": active_acc,
+        "eligible_count": len(eligible),
+    }
+
+
+def _seconds_until_daily_reset(raw: str, now: datetime | None = None) -> float:
+    s = (raw or "").strip()
+    if not s:
+        return float("inf")
+    m = re.search(r"(\d{1,2}:\d{2}(?:\s*(?:AM|PM))?)", s, re.IGNORECASE)
+    if not m:
+        return float("inf")
+    t_str = re.sub(r"\s+", " ", m.group(1).strip().upper())
+    cur = now or datetime.now()
+    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
+        try:
+            parsed_t = datetime.strptime(t_str, fmt).time()
+            target = datetime.combine(cur.date(), parsed_t)
+            if target <= cur:
+                target += timedelta(days=1)
+            return (target - cur).total_seconds()
+        except ValueError:
+            continue
+    return float("inf")
+
+
+def _seconds_until_sub_reset(raw: str, now: datetime | None = None) -> float:
+    s = (raw or "").strip()
+    if not s:
+        return float("inf")
+    cur = now or datetime.now()
+    # Format from scraper: "MM.DD H:MM AM/PM" or "MM.DD"
+    m = re.match(r"^(\d{1,2})\.(\d{1,2})(?:\s+(\d{1,2}:\d{2}(?:\s*(?:AM|PM))?))?$", s, re.IGNORECASE)
+    if m:
+        month, day = int(m.group(1)), int(m.group(2))
+        t_raw = (m.group(3) or "11:59 PM").strip().upper()
+        t_raw = re.sub(r"\s+", " ", t_raw)
+        parsed_t = None
+        for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
+            try:
+                parsed_t = datetime.strptime(t_raw, fmt).time()
+                break
+            except ValueError:
+                continue
+        if parsed_t is not None:
+            for year_offset in (0, 1):
+                try:
+                    candidate = datetime(cur.year + year_offset, month, day, parsed_t.hour, parsed_t.minute)
+                except ValueError:
+                    continue
+                if (candidate - cur).total_seconds() > -12 * 3600:
+                    if candidate <= cur:
+                        continue
+                    return (candidate - cur).total_seconds()
+            try:
+                candidate = datetime(cur.year + 1, month, day, parsed_t.hour, parsed_t.minute)
+                return max(0.0, (candidate - cur).total_seconds())
+            except ValueError:
+                return float("inf")
+    # Fallback formats like "Dec 15, 2026"
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            return max(0.0, (dt - cur).total_seconds())
+        except ValueError:
+            continue
+    return float("inf")
+
+
+def _nearest_reset_sort_key(acc: dict[str, Any], now: datetime | None = None) -> tuple[float, float, float, int, int, int]:
+    cur = now or datetime.now()
+    d_sec = _seconds_until_daily_reset(acc.get("daily_reset_at", ""), cur)
+    s_sec = _seconds_until_sub_reset(acc.get("subscription_reset_at", ""), cur)
+    nearest = min(d_sec, s_sec)
+    return (
+        nearest,
+        d_sec,
+        s_sec,
+        acc.get("session_credits_used") or 0,
+        -(acc.get("credits") if acc.get("credits") is not None else 0),
+        acc["id"],
+    )
+
+
+def select_next_account(exclude_account_id: int | None = None) -> dict[str, Any] | None:
+    settings = get_settings()
+    try:
+        limit = max(1, int(settings.get("session_credits_limit", "50")))
+    except ValueError:
+        limit = 50
+    accounts = list_accounts()
+    candidates = [
+        a for a in accounts
+        if _is_eligible(a, limit) and (exclude_account_id is None or a["id"] != exclude_account_id)
+    ]
+    if not candidates:
+        return None
+    now = datetime.now()
+    candidates.sort(key=lambda a: _nearest_reset_sort_key(a, now))
+    chosen = _enrich_account(candidates[0])
+    if chosen:
+        update_settings({"active_account_id": str(chosen["id"])})
+    return chosen
+
+
+def record_session_spend(account_id: int, credits_spent: int) -> dict[str, Any]:
+    spent = max(0, int(credits_spent))
+    with get_conn() as conn:
+        if spent > 0:
+            conn.execute(
+                """
+                UPDATE accounts
+                SET session_credits_used = COALESCE(session_credits_used, 0) + ?,
+                    credits = CASE WHEN credits IS NOT NULL THEN MAX(0, credits - ?) ELSE credits END,
+                    daily_credits_left = CASE WHEN daily_credits_left IS NOT NULL THEN MAX(0, daily_credits_left - ?) ELSE daily_credits_left END
+                WHERE id = ?
+                """,
+                (spent, spent, spent, account_id),
+            )
+    acc = _enrich_account(get_account(account_id))
+    wf = get_workflow_state()
+    limit = wf["session_credits_limit"]
+    exhausted = False
+    if acc:
+        if (acc.get("session_credits_used") or 0) >= limit:
+            exhausted = True
+        if acc.get("credits") is not None and acc["credits"] <= 0:
+            exhausted = True
+        if acc.get("daily_credits_left") is not None and acc["daily_credits_left"] <= 0:
+            exhausted = True
+
+    switched = False
+    next_acc = acc
+    if wf["workflow_mode"] == "auto_switch" and exhausted:
+        candidate = select_next_account(exclude_account_id=account_id)
+        if candidate:
+            switched = True
+            next_acc = candidate
+
+    return {
+        "previous_account": acc,
+        "switched": switched,
+        "active_account": next_acc,
+        "workflow_mode": wf["workflow_mode"],
+        "session_credits_limit": limit,
+        "exhausted": exhausted,
+    }
+
+
+def reset_session_usage(account_id: int | None = None) -> None:
+    with get_conn() as conn:
+        if account_id is not None:
+            conn.execute("UPDATE accounts SET session_credits_used = 0 WHERE id = ?", (account_id,))
+        else:
+            conn.execute("UPDATE accounts SET session_credits_used = 0")
