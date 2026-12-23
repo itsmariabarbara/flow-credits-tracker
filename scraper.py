@@ -222,14 +222,40 @@ def _is_login_required(page: Page, body_text: str) -> bool:
     return False
 
 
+def _dismiss_walkthrough(page: Page) -> None:
+    """Dismiss any new-homepage walkthrough or overlay shield before clicking header buttons."""
+    for sel in (
+        '.cdk-overlay-container button:has-text("Skip")',
+        '.cdk-overlay-container button:has-text("Got it")',
+        '.cdk-overlay-container button:has-text("Dismiss")',
+    ):
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible(timeout=500):
+                loc.click(timeout=1500)
+                page.wait_for_timeout(400)
+        except Exception:
+            pass
+    try:
+        shield = page.locator(".walkthrough-click-shield")
+        if shield.count() > 0:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+    except Exception:
+        pass
+
+
 def _open_account_panel(page: Page) -> None:
     """Click the top-right Account details / user button to reveal credits & plan."""
+    _dismiss_walkthrough(page)
     selectors = [
         '.header-user-button',
         'button[aria-label="Account details"]',
         'button[aria-label*="Account details" i]',
         'button[aria-label*="Account" i]',
         'button[aria-label*="Profile" i]',
+        'a[aria-label*="Google Account" i]',
+        'a[aria-label*="Account" i]',
         'header button:has(img)',
         'header [role="button"]:last-of-type',
     ]
@@ -237,8 +263,11 @@ def _open_account_panel(page: Page) -> None:
         try:
             loc = page.locator(sel).first
             if loc.count() > 0 and loc.is_visible(timeout=1000):
-                loc.click(timeout=2000)
-                page.wait_for_timeout(1200)
+                loc.click(timeout=2500)
+                try:
+                    page.locator('text=/Google Flow credits/i').first.wait_for(state="visible", timeout=4000)
+                except Exception:
+                    page.wait_for_timeout(1500)
                 return
         except Exception:
             continue
@@ -296,7 +325,7 @@ def check_account_credits(
             page = context.pages[0] if context.pages else context.new_page()
             page.set_default_timeout(timeout_ms)
 
-            page.goto(flow_url, wait_until="domcontentloaded", timeout=timeout_ms)
+            page.goto(flow_url, wait_until="domcontentloaded", timeout=max(timeout_ms, 35000))
             try:
                 page.wait_for_load_state("networkidle", timeout=8000)
             except Exception:
@@ -314,6 +343,12 @@ def check_account_credits(
             _open_account_panel(page)
             body_text = page.inner_text("body")
             credits, daily_left, plan = _parse_credits_and_plan(body_text)
+
+            if credits is None:
+                page.wait_for_timeout(1500)
+                _open_account_panel(page)
+                body_text = page.inner_text("body")
+                credits, daily_left, plan = _parse_credits_and_plan(body_text)
 
             daily_reset_at, subscription_reset_at = _parse_reset_times(body_text)
 

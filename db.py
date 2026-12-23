@@ -47,6 +47,7 @@ def init_db() -> None:
                 subscription_reset_at TEXT DEFAULT '',
                 family_group TEXT DEFAULT '',
                 session_credits_used INTEGER NOT NULL DEFAULT 0,
+                session_updated_at TEXT DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'pending',
                 error_message TEXT DEFAULT '',
                 last_checked_at TEXT DEFAULT '',
@@ -91,8 +92,10 @@ def init_db() -> None:
                     conn.execute("ALTER TABLE accounts ADD COLUMN family_group TEXT DEFAULT ''")
                 if "session_credits_used" not in cols:
                     conn.execute("ALTER TABLE accounts ADD COLUMN session_credits_used INTEGER NOT NULL DEFAULT 0")
+                if "session_updated_at" not in cols:
+                    conn.execute("ALTER TABLE accounts ADD COLUMN session_updated_at TEXT DEFAULT ''")
         defaults = {
-            "flow_url": "https://labs.google/fx/tools/flow",
+            "flow_url": "https://flow.google.com/?hl=en",
             "headless": "true",
             "cooldown_seconds": "2",
             "timeout_ms": "25000",
@@ -123,7 +126,115 @@ def update_settings(updates: dict[str, str]) -> dict[str, str]:
     return get_settings()
 
 
+def _most_recent_daily_reset(raw: str, now_local: datetime | None = None) -> datetime | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = re.search(r"(\d{1,2}:\d{2}(?:\s*(?:AM|PM))?)", s, re.IGNORECASE)
+    if not m:
+        return None
+    t_str = re.sub(r"\s+", " ", m.group(1).strip().upper())
+    cur = now_local or datetime.now()
+    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
+        try:
+            parsed_t = datetime.strptime(t_str, fmt).time()
+            candidate = datetime.combine(cur.date(), parsed_t)
+            if candidate > cur:
+                candidate -= timedelta(days=1)
+            return candidate
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_iso_local(raw: str) -> datetime | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is not None:
+            return dt.astimezone().replace(tzinfo=None)
+        return dt
+    except ValueError:
+        return None
+
+
+def auto_reset_expired_sessions() -> int:
+    """Reset session_credits_used to 0 for accounts whose daily_reset_at passed after their last spend."""
+    now_local = datetime.now()
+    now_utc = utc_now_iso()
+    reset_ids: list[int] = []
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, daily_reset_at, session_credits_used, session_updated_at, last_checked_at "
+            "FROM accounts WHERE COALESCE(session_credits_used, 0) > 0 AND daily_reset_at != ''"
+        ).fetchall()
+        for r in rows:
+            last_reset = _most_recent_daily_reset(r["daily_reset_at"], now_local)
+            if last_reset is None:
+                continue
+            ref_dt = _parse_iso_local(r["session_updated_at"])
+            if ref_dt is None or last_reset > ref_dt:
+                reset_ids.append(r["id"])
+        if reset_ids:
+            placeholders = ",".join("?" for _ in reset_ids)
+            conn.execute(
+                f"UPDATE accounts SET session_credits_used = 0, session_updated_at = ? WHERE id IN ({placeholders})",
+                [now_utc, *reset_ids],
+            )
+    return len(reset_ids)
+
+
+def sync_family_daily_usage() -> None:
+    """
+    For Google Family accounts on Pro/Ultra plans, Flow displays (family_pool + member_daily_left).
+    When at least one family member has unused daily credits, max(family_credits) == family_pool + 50,
+    so (fam_max - member_credits) reveals how many daily credits that member has already used today.
+    Only applies when the member's last_checked_at is after its most recent daily_reset_at.
+    """
+    now_local = datetime.now()
+    now_utc = utc_now_iso()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, family_group, credits, daily_credits_left, daily_reset_at, "
+            "session_credits_used, last_checked_at "
+            "FROM accounts WHERE enabled = 1 AND status = 'ok' AND credits IS NOT NULL AND credits > 50"
+        ).fetchall()
+
+        by_family: dict[str, list[sqlite3.Row]] = {}
+        for r in rows:
+            fam = (r["family_group"] or "").strip().lower()
+            if not fam or fam == "none":
+                continue
+            lchk = _parse_iso_local(r["last_checked_at"])
+            if lchk is None:
+                continue
+            last_reset = _most_recent_daily_reset(r["daily_reset_at"], now_local)
+            if last_reset is not None and last_reset > lchk:
+                # Account has already reset since its last scan; don't infer from stale scan data.
+                continue
+            by_family.setdefault(fam, []).append(r)
+
+        updates: list[tuple[int, str, int]] = []
+        for fam_rows in by_family.values():
+            if len(fam_rows) < 2:
+                continue
+            fam_max = max(r["credits"] for r in fam_rows)
+            for r in fam_rows:
+                inferred = min(50, max(0, fam_max - r["credits"]))
+                if inferred > (r["session_credits_used"] or 0):
+                    updates.append((inferred, now_utc, r["id"]))
+        if updates:
+            conn.executemany(
+                "UPDATE accounts SET session_credits_used = ?, session_updated_at = ? WHERE id = ?",
+                updates,
+            )
+
+
 def list_accounts() -> list[dict[str, Any]]:
+    auto_reset_expired_sessions()
+    sync_family_daily_usage()
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM accounts ORDER BY enabled DESC, id ASC"
@@ -176,12 +287,15 @@ def upsert_account(
 
 
 def update_account_fields(account_id: int, **fields: Any) -> dict[str, Any] | None:
-    allowed = {"label", "email", "enabled", "profile_mode", "family_group", "daily_reset_at", "subscription_reset_at"}
+    allowed = {"label", "email", "enabled", "profile_mode", "family_group", "daily_reset_at", "subscription_reset_at", "session_credits_used"}
     clean = {k: v for k, v in fields.items() if k in allowed}
     if not clean:
         return get_account(account_id)
     if "enabled" in clean:
         clean["enabled"] = 1 if clean["enabled"] else 0
+    if "session_credits_used" in clean:
+        clean["session_credits_used"] = max(0, int(clean["session_credits_used"]))
+        clean["session_updated_at"] = utc_now_iso()
     if "daily_reset_at" in clean:
         clean["daily_reset_locked"] = 1 if str(clean["daily_reset_at"]).strip() else 0
     assignments = ", ".join(f"{k} = ?" for k in clean)
@@ -397,16 +511,22 @@ def _nearest_reset_sort_key(acc: dict[str, Any], now: datetime | None = None) ->
     )
 
 
-def select_next_account(exclude_account_id: int | None = None) -> dict[str, Any] | None:
+def select_next_account(
+    exclude_account_id: int | None = None,
+    exclude_account_ids: list[int] | None = None,
+) -> dict[str, Any] | None:
     settings = get_settings()
     try:
         limit = max(1, int(settings.get("session_credits_limit", "50")))
     except ValueError:
         limit = 50
+    excluded = set(exclude_account_ids or [])
+    if exclude_account_id is not None:
+        excluded.add(exclude_account_id)
     accounts = list_accounts()
     candidates = [
         a for a in accounts
-        if _is_eligible(a, limit) and (exclude_account_id is None or a["id"] != exclude_account_id)
+        if _is_eligible(a, limit) and a["id"] not in excluded
     ]
     if not candidates:
         return None
@@ -418,19 +538,26 @@ def select_next_account(exclude_account_id: int | None = None) -> dict[str, Any]
     return chosen
 
 
-def record_session_spend(account_id: int, credits_spent: int) -> dict[str, Any]:
+def record_session_spend(
+    account_id: int,
+    credits_spent: int,
+    exclude_account_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    auto_reset_expired_sessions()
     spent = max(0, int(credits_spent))
+    now_utc = utc_now_iso()
     with get_conn() as conn:
         if spent > 0:
             conn.execute(
                 """
                 UPDATE accounts
                 SET session_credits_used = COALESCE(session_credits_used, 0) + ?,
+                    session_updated_at = ?,
                     credits = CASE WHEN credits IS NOT NULL THEN MAX(0, credits - ?) ELSE credits END,
                     daily_credits_left = CASE WHEN daily_credits_left IS NOT NULL THEN MAX(0, daily_credits_left - ?) ELSE daily_credits_left END
                 WHERE id = ?
                 """,
-                (spent, spent, spent, account_id),
+                (spent, now_utc, spent, spent, account_id),
             )
     acc = _enrich_account(get_account(account_id))
     wf = get_workflow_state()
@@ -447,7 +574,10 @@ def record_session_spend(account_id: int, credits_spent: int) -> dict[str, Any]:
     switched = False
     next_acc = acc
     if wf["workflow_mode"] == "auto_switch" and exhausted:
-        candidate = select_next_account(exclude_account_id=account_id)
+        candidate = select_next_account(
+            exclude_account_id=account_id,
+            exclude_account_ids=exclude_account_ids,
+        )
         if candidate:
             switched = True
             next_acc = candidate
@@ -463,8 +593,9 @@ def record_session_spend(account_id: int, credits_spent: int) -> dict[str, Any]:
 
 
 def reset_session_usage(account_id: int | None = None) -> None:
+    now_utc = utc_now_iso()
     with get_conn() as conn:
         if account_id is not None:
-            conn.execute("UPDATE accounts SET session_credits_used = 0 WHERE id = ?", (account_id,))
+            conn.execute("UPDATE accounts SET session_credits_used = 0, session_updated_at = ? WHERE id = ?", (now_utc, account_id))
         else:
-            conn.execute("UPDATE accounts SET session_credits_used = 0")
+            conn.execute("UPDATE accounts SET session_credits_used = 0, session_updated_at = ?", (now_utc,))

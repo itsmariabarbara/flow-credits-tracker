@@ -444,24 +444,23 @@
         const tr = document.createElement('tr');
         const creditsText = a.credits !== null && a.credits !== undefined ? a.credits.toLocaleString() : '—';
         let dailyHtml = '—';
-        if (a.status === 'ok' && a.daily_credits_left !== null && a.daily_credits_left !== undefined) {
-          const left = a.daily_credits_left;
-          const used = Math.max(0, 50 - left);
-          if (left >= 50) {
-            dailyHtml = `<span class="badge b-ok">Unused</span> <span class="sub">50 / 50 left</span>`;
-          } else if (left > 0) {
-            dailyHtml = `<span class="badge b-needs_login">Used (${used})</span> <span class="sub">${left} / 50 left</span>`;
-          } else {
-            dailyHtml = `<span class="badge b-error">Depleted</span> <span class="sub">0 / 50 left</span>`;
-          }
-        } else if (a.status === 'ok' && a.credits !== null && a.credits > 50) {
-          dailyHtml = `<span class="sub">—</span>`;
-        }
+        const limit = wf.session_credits_limit || 50;
         const sessionUsed = a.session_credits_used || 0;
-        if (sessionUsed > 0 || wf.workflow_mode === 'auto_switch') {
-          const limit = wf.session_credits_limit || 50;
-          const pctColor = sessionUsed >= limit ? 'var(--err)' : sessionUsed > 0 ? 'var(--warn)' : 'var(--muted)';
-          dailyHtml += `<div class="sub" style="color:${pctColor};margin-top:2px;">Session: ${sessionUsed} / ${limit}</div>`;
+        if (a.status === 'ok') {
+          const cap = (a.daily_credits_left !== null && a.daily_credits_left !== undefined) ? 50 : limit;
+          const left = (a.daily_credits_left !== null && a.daily_credits_left !== undefined)
+            ? a.daily_credits_left
+            : Math.max(0, cap - sessionUsed);
+          const used = Math.max(0, cap - left);
+          let badge = '';
+          if (used === 0 && left >= cap) {
+            badge = `<span class="badge b-ok">Unused</span> <span class="sub">${left} / ${cap} left</span>`;
+          } else if (left > 0) {
+            badge = `<span class="badge b-needs_login">Used (${used})</span> <span class="sub">${left} / ${cap} left</span>`;
+          } else {
+            badge = `<span class="badge b-error">Depleted</span> <span class="sub">0 / ${cap} left</span>`;
+          }
+          dailyHtml = `<a href="#" style="text-decoration:none;color:inherit;" title="Click to set used credits (0 = Unused, ${cap} = Depleted)" onclick="editSessionUsed(${a.id}, ${used}, ${cap}); return false;">${badge}</a>`;
         }
         const isActive = wf.active_account_id === a.id;
         const resetParts = [];
@@ -548,6 +547,15 @@
 
     async function toggleEnabled(id, enabled) {
       await api(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
+      load();
+    }
+
+    async function editSessionUsed(id, currentUsed, cap) {
+      const val = prompt(`Enter credits used today (0 = Unused, ${cap} = Depleted):`, String(currentUsed));
+      if (val === null) return;
+      const n = parseInt(val.trim(), 10);
+      if (isNaN(n) || n < 0) return alert('Enter a valid non-negative number.');
+      await api(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify({ session_credits_used: n }) });
       load();
     }
 

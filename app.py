@@ -71,6 +71,7 @@ class AccountPatch(BaseModel):
     family_group: str | None = None
     daily_reset_at: str | None = None
     subscription_reset_at: str | None = None
+    session_credits_used: int | None = None
 
 
 class ScanRequest(BaseModel):
@@ -92,11 +93,13 @@ class WorkflowPatch(BaseModel):
 
 class SelectNextRequest(BaseModel):
     exclude_account_id: int | None = None
+    exclude_account_ids: list[int] | None = None
 
 
 class RecordSpendRequest(BaseModel):
     account_id: int
     credits_spent: int
+    exclude_account_ids: list[int] | None = None
 
 
 class ResetUsageRequest(BaseModel):
@@ -105,6 +108,7 @@ class ResetUsageRequest(BaseModel):
 
 class MarkExhaustedRequest(BaseModel):
     account_id: int
+    exclude_account_ids: list[int] | None = None
 
 
 @app.get("/")
@@ -134,9 +138,17 @@ def get_accounts() -> dict[str, Any]:
         else:
             total_credits += sum(vals)
 
-    daily_accounts = [a for a in ok_accounts if a.get("daily_credits_left") is not None]
-    total_daily_left = sum(a["daily_credits_left"] for a in daily_accounts)
-    total_daily_cap = len(daily_accounts) * 50
+    wf_limit = db.get_workflow_state()["session_credits_limit"]
+    total_daily_left = 0
+    total_daily_cap = 0
+    for a in ok_accounts:
+        if a.get("daily_credits_left") is not None:
+            total_daily_left += a["daily_credits_left"]
+            total_daily_cap += 50
+        else:
+            used = a.get("session_credits_used") or 0
+            total_daily_left += max(0, wf_limit - used)
+            total_daily_cap += wf_limit
     ok_count = len(ok_accounts)
     needs_login = sum(1 for a in accounts if a["status"] == "needs_login")
     return {
@@ -387,7 +399,8 @@ def patch_workflow(payload: WorkflowPatch) -> dict[str, Any]:
 @app.post("/api/workflow/select-next")
 def select_next(payload: SelectNextRequest | None = None) -> dict[str, Any]:
     exclude_id = payload.exclude_account_id if payload else None
-    chosen = db.select_next_account(exclude_account_id=exclude_id)
+    exclude_ids = payload.exclude_account_ids if payload else None
+    chosen = db.select_next_account(exclude_account_id=exclude_id, exclude_account_ids=exclude_ids)
     if not chosen:
         raise HTTPException(status_code=409, detail="No eligible enabled account with remaining credits found.")
     return db.get_workflow_state()
@@ -398,7 +411,11 @@ def record_spend(payload: RecordSpendRequest) -> dict[str, Any]:
     acc = db.get_account(payload.account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
-    return db.record_session_spend(payload.account_id, payload.credits_spent)
+    return db.record_session_spend(
+        payload.account_id,
+        payload.credits_spent,
+        exclude_account_ids=payload.exclude_account_ids,
+    )
 
 
 @app.post("/api/workflow/mark-exhausted")
@@ -408,7 +425,11 @@ def mark_exhausted(payload: MarkExhaustedRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Account not found")
     wf = db.get_workflow_state()
     remaining_to_limit = max(0, wf["session_credits_limit"] - (acc.get("session_credits_used") or 0))
-    return db.record_session_spend(payload.account_id, remaining_to_limit)
+    return db.record_session_spend(
+        payload.account_id,
+        remaining_to_limit,
+        exclude_account_ids=payload.exclude_account_ids,
+    )
 
 
 @app.post("/api/workflow/reset-usage")
